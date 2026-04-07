@@ -1,0 +1,9 @@
+setup.py
+clipper_shared/__init__.py
+clipper_shared/minio_client.py
+clipper_shared/rabbitmq.py
+clipper_shared.egg-info/PKG-INFO
+clipper_shared.egg-info/SOURCES.txt
+clipper_shared.egg-info/dependency_links.txt
+clipper_shared.egg-info/requires.txt
+clipper_shared.egg-info/top_level.txt

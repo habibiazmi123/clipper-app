@@ -42,38 +42,46 @@ type ClipJob struct {
 
 // FaceDetectionJob represents a job to trace faces in a clip
 type FaceDetectionJob struct {
-	JobID      string `json:"job_id"`
-	ClipID     string `json:"clip_id"`
-	ClipPath   string `json:"clip_path"`
-	RetryCount int    `json:"retry_count"`
+	JobID      string  `json:"job_id"`
+	ClipID     string  `json:"clip_id"`
+	ClipPath   string  `json:"clip_path"`
+	StartTime  float64 `json:"start_time"`
+	EndTime    float64 `json:"end_time"`
+	RetryCount int     `json:"retry_count"`
 }
 
 // ProcessVideoJob represents a job to crop and format the clip
 type ProcessVideoJob struct {
-	JobID        string `json:"job_id"`
-	ClipID       string `json:"clip_id"`
-	ClipPath     string `json:"clip_path"`
-	FaceDataPath string `json:"face_data_path"`
-	RetryCount   int    `json:"retry_count"`
+	JobID        string  `json:"job_id"`
+	ClipID       string  `json:"clip_id"`
+	ClipPath     string  `json:"clip_path"`
+	FaceDataPath string  `json:"face_data_path"`
+	StartTime    float64 `json:"start_time"`
+	EndTime      float64 `json:"end_time"`
+	RetryCount   int     `json:"retry_count"`
 }
 
 // RenderCaptionJob represents a job to generate subtitles
 type RenderCaptionJob struct {
-	JobID              string `json:"job_id"`
-	ClipID             string `json:"clip_id"`
-	TranscriptPath     string `json:"transcript_path"`
-	ProcessedVideoPath string `json:"processed_video_path"`
-	RetryCount         int    `json:"retry_count"`
+	JobID              string  `json:"job_id"`
+	ClipID             string  `json:"clip_id"`
+	TranscriptPath     string  `json:"transcript_path"`
+	ProcessedVideoPath string  `json:"processed_video_path"`
+	StartTime          float64 `json:"start_time"`
+	EndTime            float64 `json:"end_time"`
+	RetryCount         int     `json:"retry_count"`
 }
 
 // FinalRenderJob represents the final step to merge video and subtitles
 type FinalRenderJob struct {
-	JobID              string `json:"job_id"`
-	ClipID             string `json:"clip_id"`
-	ProcessedVideoPath string `json:"processed_video_path"`
-	CaptionPath        string `json:"caption_path"`
-	OutputPath         string `json:"output_path"`
-	RetryCount         int    `json:"retry_count"`
+	JobID              string  `json:"job_id"`
+	ClipID             string  `json:"clip_id"`
+	ProcessedVideoPath string  `json:"processed_video_path"`
+	CaptionPath        string  `json:"caption_path"`
+	OutputPath         string  `json:"output_path"`
+	StartTime          float64 `json:"start_time"`
+	EndTime            float64 `json:"end_time"`
+	RetryCount         int     `json:"retry_count"`
 }
 
 // JobState represents the overall state of the job saved to Redis

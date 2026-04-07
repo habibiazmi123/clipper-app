@@ -80,7 +80,11 @@ class TranscriptionWorker:
                     "segments": []
                 }
 
+                duration = info.duration
                 for idx, segment in enumerate(segments):
+                    percent = min((segment.end / duration) * 100, 100.0)
+                    logger.info(f"Transcription progress: {percent:.1f}% ({segment.end:.1f}s/{duration:.1f}s)")
+                    
                     words = []
                     for word in segment.words:
                         words.append({

@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 
 def start_api():
     logger.info("Starting FastAPI server...")
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="0.0.0.0", port=8001)
 
 def start_worker():
     logger.info("Starting hook detection queue worker...")

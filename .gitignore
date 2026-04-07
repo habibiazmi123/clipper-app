@@ -1,0 +1,21 @@
+# Python Virtual Environments
+venv/
+env/
+.venv/
+.env
+
+# Python caches
+__pycache__/
+*.pyc
+*.pyo
+
+# Go
+bin/
+
+# macOS
+.DS_Store
+
+# IDEs
+.vscode/
+.idea/
+.claude

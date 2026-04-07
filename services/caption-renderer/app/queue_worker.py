@@ -30,7 +30,7 @@ class CaptionRendererWorker:
             state['updated_at'] = time.time()
             self.rdb.set(f"job:{job_id}", json.dumps(state), ex=604800)
 
-    def generate_ass(self, transcript_data, clip_id, output_path):
+    def generate_ass(self, transcript_data, clip_id, output_path, clip_start, clip_end):
         # Basic ASS Styling for TikTok style
         # Yellow highlighted text for current word, white for others.
         
@@ -41,7 +41,7 @@ PlayResY: 1080
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,36,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,2,5,10,10,250,1
+Style: Default,Arial,36,&H0000FFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,2,5,10,10,250,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -49,6 +49,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         
         def format_time(seconds):
             # ASS Format: h:mm:ss.cs (centiseconds)
+            seconds = max(0, seconds)
             h = int(seconds / 3600)
             m = int((seconds % 3600) / 60)
             s = int(seconds % 60)
@@ -62,30 +63,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 if not segment['words']:
                     continue
                     
-                # We want word-by-word highlight. We create an event for EVERY word, 
-                # showing the whole sentence but highlighting one word.
-                start_time = segment['start']
-                end_time = segment['end']
-                
-                # We need to map global start/end times to clip-relative times
-                # Wait, the frontend passed start_time. Oh, we didn't pass start_time here!
-                # Actually, our `clip_job` had `start_time` and `end_time`. 
-                # To make this accurate, we should probably fetch the clip start_time from redis or the payload.
-                # Since payload doesn't have it, let's assume word timestamps are correct but we need to subtract clip start time?
-                # For simplicity in this demo, let's assume we render the subtitle for the ENTIRE video, 
-                # and in Final Render we apply it AFTER trimming? No, wait... 
-                # The video is already chopped! So timestamps in the subtitle MUST start from 0!
-                # Since we don't have clip_start in payload, let's use the first word's start time as offset.
-                
-                offset = transcript_data['segments'][0]['words'][0]['start']
-                
                 for idx, word in enumerate(segment['words']):
-                    w_start = format_time(word['start'] - offset)
-                    w_end = format_time(word['end'] - offset)
+                    w_start_raw = word['start']
+                    w_end_raw = word['end']
+                    
+                    if w_end_raw < clip_start or w_start_raw > clip_end:
+                        continue
+                        
+                    w_start = format_time(w_start_raw - clip_start)
+                    w_end = format_time(w_end_raw - clip_start)
                     
                     # Highlight color (Yellow: &H0000FFFF)
                     text_parts = []
                     for w_idx, w in enumerate(segment['words']):
+                        # Only show words that fall in the clip
+                        if w['end'] < clip_start or w['start'] > clip_end:
+                            continue
+                            
                         clean_word = w['word'].strip()
                         if w_idx == idx:
                             text_parts.append(rf"{{\c&H00FFFF&}}{clean_word}{{\c&HFFFFFF&}}")
@@ -102,6 +96,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         clip_id = job.get('clip_id')
         transcript_path = job.get('transcript_path')
         processed_video_path = job.get('processed_video_path')
+        start_time = job.get('start_time', 0.0)
+        end_time = job.get('end_time', 0.0)
 
         if not all([job_id, clip_id, transcript_path]):
             logger.error("Invalid caption render job format")
@@ -122,7 +118,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     transcript_data = json.load(f)
                     
                 logger.info("Generating ASS file...")
-                self.generate_ass(transcript_data, clip_id, local_ass)
+                self.generate_ass(transcript_data, clip_id, local_ass, start_time, end_time)
                 
                 logger.info("Uploading ASS file...")
                 self.minio.ensure_bucket("captions")
@@ -136,6 +132,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     "processed_video_path": processed_video_path,
                     "caption_path": f"captions/{ass_object_name}",
                     "output_path": f"final/{clip_id}_final.mp4",
+                    "start_time": start_time,
+                    "end_time": end_time,
                     "retry_count": 0
                 }
                 

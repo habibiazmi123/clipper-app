@@ -4,6 +4,8 @@ import logging
 import time
 import tempfile
 import redis
+import warnings
+warnings.filterwarnings("ignore", category=UserWarning, module="google.protobuf")
 import cv2
 import mediapipe as mp
 from clipper_shared.rabbitmq import RabbitMQClient
@@ -44,43 +46,111 @@ class FaceDetectionWorker:
         face_data = []
         frame_idx = 0
         
-        # To avoid jumping crop, we can track the 'moving average' of the face center
         prev_center_x = width // 2
+        active_face_id = None
+        tracked_faces = {}  # id -> {last_pos:(x,y), speaker_score: float}
+        next_id = 0
         
-        with self.mp_face_detection.FaceDetection(model_selection=1, min_detection_confidence=0.5) as face_detector:
+        # EMA alpha for lips to speaker score
+        alpha = 0.15
+        
+        mp_face_mesh = mp.solutions.face_mesh
+        
+        with mp_face_mesh.FaceMesh(
+            static_image_mode=False,
+            max_num_faces=5,
+            refine_landmarks=True,
+            min_detection_confidence=0.5,
+            min_tracking_confidence=0.5
+        ) as face_mesh:
             while cap.isOpened():
                 success, image = cap.read()
                 if not success:
                     break
                     
-                # Evaluate once per 5 frames to save process time (Optional but speeds up significantly)
                 if frame_idx % 3 == 0:
                     image_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-                    results = face_detector.process(image_rgb)
+                    results = face_mesh.process(image_rgb)
                     
                     target_x = prev_center_x
                     found_face = False
                     
-                    if results.detections:
-                        # Find the largest face
-                        best_det = None
-                        best_area = 0
-                        for det in results.detections:
-                            bbox = det.location_data.relative_bounding_box
-                            area = bbox.width * bbox.height
-                            if area > best_area:
-                                best_area = area
-                                best_det = det
-                                
-                        if best_det:
-                            bbox = best_det.location_data.relative_bounding_box
-                            # absolute coords
-                            x_center = int((bbox.xmin + bbox.width / 2) * width)
-                            target_x = max(0, min(x_center, width)) # Clamp
-                            found_face = True
+                    if results.multi_face_landmarks:
+                        current_frame_faces = []
+                        
+                        # Process all currently detected faces
+                        for face_landmarks in results.multi_face_landmarks:
+                            nose = face_landmarks.landmark[1]
+                            upper_lip = face_landmarks.landmark[13]
+                            lower_lip = face_landmarks.landmark[14]
+                            lip_dist = abs(upper_lip.y - lower_lip.y)
                             
-                    # Smooth tracking: move 30% towards target (lerp)
-                    prev_center_x = int(prev_center_x + (target_x - prev_center_x) * 0.3)
+                            current_frame_faces.append({
+                                'pos': (nose.x, nose.y),
+                                'lip_dist': lip_dist,
+                                'landmarks': face_landmarks
+                            })
+                            
+                        # Assign IDs to current faces based on proximity to previous tracks
+                        assigned_faces = []
+                        for curr_face in current_frame_faces:
+                            best_id = None
+                            min_dist = float('inf')
+                            
+                            for tid, tinfo in tracked_faces.items():
+                                dist = ((curr_face['pos'][0] - tinfo['last_pos'][0])**2 + (curr_face['pos'][1] - tinfo['last_pos'][1])**2)**0.5
+                                if dist < 0.1 and dist < min_dist: # 0.1 is arbitrary threshold for normalized coordinates
+                                    min_dist = dist
+                                    best_id = tid
+                                    
+                            if best_id is not None:
+                                assigned_faces.append((best_id, curr_face))
+                                # Temporary remove from tracked_faces so it doesn't get matched twice
+                                # (In a robust system we'd use Hungarian matching, but this is fine for few faces)
+                                tracked_faces[best_id]['last_pos'] = curr_face['pos']
+                                tracked_faces[best_id]['speaker_score'] = alpha * curr_face['lip_dist'] + (1 - alpha) * tracked_faces[best_id].get('speaker_score', 0.0)
+                            else:
+                                assigned_faces.append((next_id, curr_face))
+                                tracked_faces[next_id] = {
+                                    'last_pos': curr_face['pos'],
+                                    'speaker_score': curr_face['lip_dist']
+                                }
+                                next_id += 1
+                                
+                        # We should ideally prune lost faces but for short clips we can just keep them.
+                        
+                        # Find the face with the highest smoothed speaker score this frame
+                        best_face_id = None
+                        max_score = -1.0
+                        
+                        for fp_id, fp_data in assigned_faces:
+                            score = tracked_faces[fp_id]['speaker_score']
+                            if score > max_score:
+                                max_score = score
+                                best_face_id = fp_id
+                                
+                        # Hysteresis switch: only switch active ID if new score is significantly higher, or if active face disappeared
+                        active_is_present = any(fid == active_face_id for fid, _ in assigned_faces)
+                        
+                        if best_face_id is not None:
+                            if not active_is_present or active_face_id is None:
+                                active_face_id = best_face_id
+                            elif best_face_id != active_face_id:
+                                # Switch threshold: must be 20% louder/more open
+                                if tracked_faces[best_face_id]['speaker_score'] > 1.2 * tracked_faces[active_face_id]['speaker_score']:
+                                    active_face_id = best_face_id
+                                    
+                        # Update target_x based on active_face_id
+                        if active_face_id is not None:
+                            # find the face data
+                            active_face = next((f for f_id, f in assigned_faces if f_id == active_face_id), None)
+                            if active_face:
+                                x_center = int(active_face['pos'][0] * width)
+                                target_x = max(0, min(x_center, width)) 
+                                found_face = True
+                            
+                    # Smooth tracking: move 10% towards target (soft pan)
+                    prev_center_x = int(prev_center_x + (target_x - prev_center_x) * 0.1)
                     
                     face_data.append({
                         "frame": frame_idx,
@@ -137,6 +207,8 @@ class FaceDetectionWorker:
                     "clip_id": clip_id,
                     "clip_path": clip_path,
                     "face_data_path": f"clips/{face_data_object}",
+                    "start_time": job.get('start_time', 0.0),
+                    "end_time": job.get('end_time', 0.0),
                     "retry_count": 0
                 }
                 

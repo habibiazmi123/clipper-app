@@ -95,6 +95,8 @@ func (w *ClipperWorker) HandleMessage(d rabbitmq.Delivery) rabbitmq.Action {
 		JobID:      job.JobID,
 		ClipID:     job.ClipID,
 		ClipPath:   fmt.Sprintf("clips/%s", objectName),
+		StartTime:  job.StartTime,
+		EndTime:    job.EndTime,
 		RetryCount: 0,
 	}
 	payloadBytes, _ := json.Marshal(faceJob)

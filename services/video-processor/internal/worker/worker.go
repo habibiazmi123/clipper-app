@@ -80,43 +80,42 @@ func (w *VideoProcessorWorker) HandleMessage(d rabbitmq.Delivery) rabbitmq.Actio
 	}
 	json.Unmarshal(faceDataBytes, &faceData)
 
-	// Build FFmpeg crop filter
+	// Build FFmpeg dynamic crop using overlay and sendcmd
 	// Target resolution: 608x1080 (9:16 portrait relative to 1920x1080 source heights usually)
-	// For simplicity, just use a static crop derived from the median or first found face.
-	// Implementing frame-by-frame 'sendcmd' or complex if/lerp expressions in ffmpeg is tedious with raw text.
-	// Approach: simplified smart crop -> use the average X position of the face across the clip.
-	
-	avgX := faceData.Width / 2
-	validFrames := 0
-	if len(faceData.Tracking) > 0 {
-		sum := 0
-		for _, t := range faceData.Tracking {
-			if t.FoundFace {
-				sum += t.CenterX
-				validFrames++
-			}
-		}
-		if validFrames > 0 {
-			avgX = sum / validFrames
-		}
-	}
-
-	// target width: 9/16 of height
 	targetW := (faceData.Height * 9) / 16
 	targetH := faceData.Height
+
+	cmdFile := filepath.Join(tmpDir, job.ClipID+"_sendcmd.txt")
+	f, _ := os.Create(cmdFile)
 	
-	cropX := avgX - (targetW / 2)
-	// clamp
-	if cropX < 0 { cropX = 0 }
-	if cropX+targetW > faceData.Width { cropX = faceData.Width - targetW }
+	// Create sendcmd instructions
+	for _, t := range faceData.Tracking {
+		if t.FoundFace {
+			cx := t.CenterX - (targetW / 2)
+			// clamp
+			if cx < 0 { cx = 0 }
+			if cx+targetW > faceData.Width { cx = faceData.Width - targetW }
+			
+			// Because we overlay the 1920 width video on a 608 width canvas,
+			// to show cropX, we must position the video at x = -cropX
+			overlayX := -cx
+			overlayY := 0
+			// Format timestamp formatted as seconds
+			f.WriteString(fmt.Sprintf("%v [enter] overlay x %d, overlay y %d;\n", float64(t.Frame)/faceData.FPS, overlayX, overlayY))
+		}
+	}
+	f.Close()
 
-	cropFilter := fmt.Sprintf("crop=%d:%d:%d:0", targetW, targetH, cropX)
+	log.Printf("Applying dynamic pan via overlay")
 
-	log.Printf("Applying crop filter: %s", cropFilter)
-
+	// We create a black background of targetW x targetH, and overlay the video on it.
+	// Since both are same height, y=0. -movflags +faststart simplifies web.
 	cmd := exec.CommandContext(ctx, "ffmpeg",
+		"-f", "lavfi", "-i", fmt.Sprintf("color=c=black:s=%dx%d", targetW, targetH),
 		"-i", clipLocal,
-		"-vf", cropFilter,
+		"-filter_complex", fmt.Sprintf("[1:v]setpts=PTS-STARTPTS,sendcmd=f='%s'[vid];[0:v][vid]overlay=shortest=1[out]", cmdFile),
+		"-map", "[out]",
+		"-map", "1:a",
 		"-c:v", "libx264",
 		"-preset", "fast",
 		"-c:a", "copy",
@@ -125,10 +124,12 @@ func (w *VideoProcessorWorker) HandleMessage(d rabbitmq.Delivery) rabbitmq.Actio
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		log.Printf("FFmpeg crop failed: %v, output: %s", err, string(out))
+		log.Printf("FFmpeg dynamic crop failed: %v, output: %s", err, string(out))
 		w.updateJobState(ctx, job.JobID, "failed")
+		os.Remove(cmdFile)
 		return rabbitmq.NackDiscard
 	}
+	os.Remove(cmdFile)
 
 	objectName := fmt.Sprintf("%s.mp4", job.ClipID)
 	err = w.MinIO.FUploadObject(ctx, "processed", objectName, processedLocal, "video/mp4")
@@ -143,6 +144,8 @@ func (w *VideoProcessorWorker) HandleMessage(d rabbitmq.Delivery) rabbitmq.Actio
 		ClipID:             job.ClipID,
 		TranscriptPath:     fmt.Sprintf("transcripts/%s.json", job.JobID), // simplification
 		ProcessedVideoPath: fmt.Sprintf("processed/%s", objectName),
+		StartTime:          job.StartTime,
+		EndTime:            job.EndTime,
 		RetryCount:         0,
 	}
 
