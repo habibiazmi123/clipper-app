@@ -1,0 +1,10 @@
+go 1.25.3
+
+use (
+	./services/api
+	./services/clipper
+	./services/final-renderer
+	./services/ingestion
+	./services/video-processor
+	./shared/go
+)
